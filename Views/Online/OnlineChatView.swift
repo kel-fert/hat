@@ -10,18 +10,16 @@ struct OnlineChatView: View {
             // 1. ПАНЕЛЬ СЛОВА
             VStack {
                 if viewModel.isMyTurnToExplain {
-                    Text("Вы объясняете слово:")
+                    Text("Объясни слово:")
                         .font(.headline)
                         .foregroundColor(.gray)
                     Text(viewModel.currentWordToExplain)
                         .font(.system(size: 40, weight: .bold))
                         .foregroundColor(.blue)
                 } else {
-                    Text("Сейчас объясняет:")
+                    Text("Кто-то объясняет слово...")
                         .font(.headline)
                         .foregroundColor(.gray)
-                    Text(viewModel.explainPlayerName)
-                        .font(.title2).bold()
                 }
             }
             .padding()
@@ -30,19 +28,33 @@ struct OnlineChatView: View {
             .cornerRadius(15)
             .padding(.horizontal)
             
-            // 2. ЧАТ С АВТОСКРОЛЛОМ
+            // 2. ЧАТ С АВТОСКРОЛЛОМ И ИМЕНАМИ
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 10) {
-                        // Используем отфильтрованные сообщения
+                    VStack(spacing: 12) {
                         ForEach(viewModel.displayMessages) { msg in
-                            HStack {
+                            
+                            let isMyMessage = (msg.player.id == viewModel.myPlayerID)
+                            let isWinningMessage = viewModel.winningMessageIDs.contains(msg.id)
+                            
+                            VStack(alignment: isMyMessage ? .trailing : .leading, spacing: 4) {
+                                // Имя отправителя маленьким шрифтом
+                                Text(viewModel.getPlayerName(by: msg.player.id))
+                                    .font(.caption)
+                                    .foregroundColor(.gray)
+                                    .padding(.horizontal, 5)
+                                
+                                // Пузырь сообщения
                                 Text(msg.payload)
                                     .padding(10)
-                                    .background(Color.gray.opacity(0.2))
+                                    // Зеленый для правильного ответа, синий для своих, серый для чужих
+                                    .background(isWinningMessage ? Color.green.opacity(0.8) : (isMyMessage ? Color.blue.opacity(0.2) : Color.gray.opacity(0.2)))
+                                    // Белый текст на зеленом фоне читается лучше
+                                    .foregroundColor(isWinningMessage ? .white : .primary)
                                     .cornerRadius(10)
-                                Spacer()
                             }
+                            // Прижимаем вправо свои, влево чужие
+                            .frame(maxWidth: .infinity, alignment: isMyMessage ? .trailing : .leading)
                             .padding(.horizontal)
                             .id(msg.id)
                         }
@@ -51,7 +63,9 @@ struct OnlineChatView: View {
                 }
                 .onChange(of: viewModel.displayMessages.count) { _ in
                     if let lastMessage = viewModel.displayMessages.last {
-                        withAnimation { proxy.scrollTo(lastMessage.id, anchor: .bottom) }
+                        withAnimation {
+                            proxy.scrollTo(lastMessage.id, anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -61,9 +75,13 @@ struct OnlineChatView: View {
                 TextField(viewModel.isMyTurnToExplain ? "Напишите подсказку..." : "Ваш вариант...", text: $currentMessage)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .submitLabel(.send)
-                    .onSubmit { sendMessage() }
+                    .onSubmit {
+                        sendMessage()
+                    }
                 
-                Button(action: { sendMessage() }) {
+                Button(action: {
+                    sendMessage()
+                }) {
                     Image(systemName: "paperplane.fill")
                         .font(.title2)
                         .foregroundColor(.blue)
@@ -71,19 +89,12 @@ struct OnlineChatView: View {
             }
             .padding()
         }
-        .navigationTitle("Игра")
+        .navigationTitle("Чат")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
-        // Если кто-то угадал, переходим на экран результатов
         .onChange(of: viewModel.isTurnFinished) { isFinished in
-            if isFinished && path.last != .onlineTurnResult {
+            if isFinished {
                 path.append(.onlineTurnResult)
-            }
-        }
-        // Если игра кончилась (слова кончились)
-        .onChange(of: viewModel.isGameOver) { isOver in
-            if isOver && path.last != .onlineFinalResults {
-                path.append(.onlineFinalResults)
             }
         }
     }
@@ -94,4 +105,16 @@ struct OnlineChatView: View {
             currentMessage = ""
         }
     }
+}
+
+// Упрощенное превью для Xcode
+#Preview {
+    let mock = OnlineGameViewModel()
+    mock.isMyTurnToExplain = true
+    mock.currentWordToExplain = "Ёлка"
+    
+    return NavigationStack {
+        OnlineChatView(viewModel: mock, path: .constant([]))
+    }
+    .environment(\.locale, Locale(identifier: "ru"))
 }

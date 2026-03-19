@@ -30,6 +30,8 @@ class OnlineGameViewModel: ObservableObject {
     @Published var lastWinnerName: String = ""
     @Published var isGameOver: Bool = false
     @Published var finalScores: [(name: String, score: Int)] = []
+    
+    @Published var winningMessageIDs: Set<UUID> = []
 
     private func getOrCreateUser() async throws -> UUID {
         if let savedUUID = UUID(uuidString: savedPlayerID) {
@@ -78,11 +80,17 @@ class OnlineGameViewModel: ObservableObject {
         do {
             let pID = try await getOrCreateUser()
             let foundGame = try await NetworkManager.shared.findGame(by: joinCode)
+            
+            let pastMessages = try await NetworkManager.shared.fetchMessages(for: foundGame.id)
+            if pastMessages.contains(where: { $0.messageType == "sys_game_over" }) {
+                self.errorMessage = "Эта игра уже завершена!"
+                self.isLoading = false
+                return false
+            }
+            
             try await NetworkManager.shared.joinGame(gameID: foundGame.id, playerID: pID)
             
             self.currentGameID = foundGame.id
-            
-            // ИСПРАВЛЕНИЕ ЗДЕСЬ: База данных знает, кто хост. Если ID совпадает с твоим — ты хост!
             self.isHost = (foundGame.host.id == pID)
             
             isLoading = false
@@ -110,6 +118,7 @@ class OnlineGameViewModel: ObservableObject {
         Task {
             if let players = try? await NetworkManager.shared.fetchLobbyPlayers(for: gameID) {
                 self.playersInLobby = players
+                self.calculateScores()
             }
         }
     }
@@ -120,6 +129,8 @@ class OnlineGameViewModel: ObservableObject {
             if let fetchedMessages = try? await NetworkManager.shared.fetchMessages(for: gameID) {
                 self.messages = fetchedMessages
                 self.processSystemMessages(fetchedMessages)
+                self.calculateScores()
+                self.calculateWinningMessages()
             }
         }
     }
@@ -141,6 +152,12 @@ class OnlineGameViewModel: ObservableObject {
         let word = wordsList.removeLast()
         currentTurnIndex += 1
         sendSystemMessage(type: "sys_start_turn", payload: "\(explainingPlayer.id)|\(word)")
+    }
+    
+    func endGameEarly() {
+        guard isHost else { return }
+        self.isGameOver = true
+        sendSystemMessage(type: "sys_game_over", payload: "")
     }
     
     func sendChatMessage(_ text: String) {
@@ -177,14 +194,64 @@ class OnlineGameViewModel: ObservableObject {
             case "sys_game_over":
                 self.isGameOver = true
             case "chat":
-                if isMyTurnToExplain && msg.player.id != self.myPlayerID {
+                if isMyTurnToExplain && msg.player.id != self.myPlayerID && !self.isTurnFinished {
                     if normalize(msg.payload) == normalize(currentWordToExplain) {
+                        self.isTurnFinished = true
                         sendSystemMessage(type: "sys_end_turn", payload: msg.player.id.uuidString)
                     }
                 }
             default: break
             }
         }
+    }
+    
+    private func calculateScores() {
+        var scores: [UUID: Int] = [:]
+        for player in playersInLobby { scores[player.id] = 0 }
+        
+        for msg in messages where msg.messageType == "sys_end_turn" {
+            if let guesserID = UUID(uuidString: msg.payload) {
+                scores[guesserID, default: 0] += 1
+            }
+        }
+        
+        var newFinalScores: [(name: String, score: Int)] = []
+        for (id, score) in scores {
+            let name = playersInLobby.first(where: { $0.id == id })?.userName ?? "Неизвестный"
+            newFinalScores.append((name: name, score: score))
+        }
+        self.finalScores = newFinalScores.sorted { $0.score > $1.score }
+    }
+    
+    private func calculateWinningMessages() {
+        var winners = Set<UUID>()
+        var currentTarget: String? = nil
+        var isRoundActive = false
+        
+        let sortedAll = messages.sorted { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
+        
+        for msg in sortedAll {
+            if msg.messageType == "sys_start_turn" {
+                let parts = msg.payload.components(separatedBy: "|")
+                if parts.count == 2 {
+                    currentTarget = parts[1]
+                    isRoundActive = true
+                }
+            } else if msg.messageType == "sys_end_turn" || msg.messageType == "sys_game_over" {
+                isRoundActive = false
+                currentTarget = nil
+            } else if msg.messageType == "chat" && isRoundActive {
+                if let target = currentTarget, normalize(msg.payload) == normalize(target) {
+                    winners.insert(msg.id)
+                    isRoundActive = false
+                }
+            }
+        }
+        self.winningMessageIDs = winners
+    }
+    
+    func getPlayerName(by id: UUID) -> String {
+        return playersInLobby.first(where: { $0.id == id })?.userName ?? "Игрок"
     }
     
     var displayMessages: [MessageDTO] {
@@ -196,8 +263,38 @@ class OnlineGameViewModel: ObservableObject {
     }
     
     func leaveGame() {
+        let gameIDToKill = currentGameID
+        let wasHost = isHost
+        
+        if wasHost && gameIDToKill != nil && !isGameOver {
+            sendSystemMessage(type: "sys_game_over", payload: "")
+        }
+        
+        if wasHost, let gameID = gameIDToKill {
+            Task {
+                try? await NetworkManager.shared.deleteGame(gameID: gameID)
+            }
+        }
+        
         pollingTimer?.invalidate()
+        pollingTimer = nil
         currentGameID = nil
+        joinCode = ""
+        isHost = false
+        playersInLobby.removeAll()
+        messages.removeAll()
+        processedMessageIDs.removeAll()
+        wordsList.removeAll()
+        currentTurnIndex = 0
         isGameStarted = false
+        isMyTurnToExplain = false
+        currentWordToExplain = ""
+        explainPlayerName = ""
+        isTurnFinished = false
+        lastGuessedWord = ""
+        lastWinnerName = ""
+        isGameOver = false
+        finalScores.removeAll()
+        winningMessageIDs.removeAll()
     }
 }

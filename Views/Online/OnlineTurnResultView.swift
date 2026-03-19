@@ -21,23 +21,53 @@ struct OnlineTurnResultView: View {
             
             Spacer().frame(height: 50)
             
-            // Управление переходом только у Хоста
             if viewModel.isHost {
                 Button(action: {
-                    viewModel.startNextTurn()
+                    if viewModel.isGameOver {
+                        path.append(.onlineFinalResults)
+                    } else {
+                        viewModel.startNextTurn() // Запускаем новый ход на сервере
+                    }
                 }) {
-                    FramedTextView(text: "СЛЕДУЮЩИЙ ХОД", fontSize: 24)
+                    FramedTextView(text: viewModel.isGameOver ? "ИТОГИ ИГРЫ" : "СЛЕДУЮЩИЙ ХОД")
                 }
+                
+                if !viewModel.isGameOver {
+                    Button(action: {
+                        viewModel.endGameEarly()
+                        path.append(.onlineFinalResults)
+                    }) {
+                        Text("ЗАВЕРШИТЬ ИГРУ")
+                            .font(.headline)
+                            .foregroundColor(.red)
+                            .padding(.top, 10)
+                    }
+                }
+                
             } else {
-                Text("Хост выбирает следующее слово...")
+                Text("Ждем когда хост начнет следующий ход...")
                     .foregroundColor(.gray)
             }
         }
         .padding()
         .navigationBarBackButtonHidden(true)
-        // Как только Хост запускает новый ход, гостей перекидывает обратно в чат
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button("Выйти") {
+                    viewModel.leaveGame()
+                    path.removeAll()
+                }
+            }
+        }
+        // Автоматический переход для гостей, если хост завершил игру
+        .onChange(of: viewModel.isGameOver) { isOver in
+            if isOver && path.last != .onlineFinalResults {
+                path.append(.onlineFinalResults)
+            }
+        }
+        // Возврат в чат при старте нового хода
         .onChange(of: viewModel.isTurnFinished) { isFinished in
-            if !isFinished {
+            if !isFinished && !path.isEmpty {
                 path.removeLast()
             }
         }

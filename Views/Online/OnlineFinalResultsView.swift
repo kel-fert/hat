@@ -10,10 +10,6 @@ struct OnlineFinalResultsView: View {
                 .font(.largeTitle).bold()
                 .padding()
             
-            Text("Слова в шляпе закончились")
-                .foregroundColor(.gray)
-                .padding(.bottom)
-            
             List {
                 // Перебираем наш новый массив очков
                 ForEach(viewModel.finalScores, id: \.name) { player in
@@ -30,6 +26,7 @@ struct OnlineFinalResultsView: View {
             }
             
             Button(action: {
+                viewModel.leaveGame() // ИСПРАВЛЕНИЕ: Теперь мы реально стираем игру из памяти!
                 path.removeAll() // Сбрасываем стек навигации и выходим в главное меню
             }) {
                 FramedTextView(text: "В ГЛАВНОЕ МЕНЮ")

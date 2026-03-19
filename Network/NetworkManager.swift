@@ -19,7 +19,7 @@ enum NetworkError: Error, LocalizedError {
 class NetworkManager {
     static let shared = NetworkManager()
     
-    // ВСТАВЬ СВОЙ IP-АДРЕС СЕРВЕРА
+    // ВСТАВЬ СВОЙ IP-АДРЕС
     private let baseURL = "http://62.233.43.45:8080"
     
     private init() {}
@@ -46,7 +46,6 @@ class NetworkManager {
         }
     }
     
-    // ДОБАВЛЕНО: Функция для PUT-запросов (обновление)
     private func putRequest<T: Codable, U: Codable>(endpoint: String, body: T) async throws -> U {
         guard let url = URL(string: "\(baseURL)\(endpoint)") else { throw NetworkError.invalidURL }
         var request = URLRequest(url: url)
@@ -66,12 +65,25 @@ class NetworkManager {
         }
     }
     
+    // ДОБАВЛЕНО: Базовый метод для удаления
+    private func deleteRequest(endpoint: String) async throws {
+        guard let url = URL(string: "\(baseURL)\(endpoint)") else { throw NetworkError.invalidURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else { throw NetworkError.serverError("Нет ответа") }
+        
+        if !(200...299).contains(httpResponse.statusCode) {
+            throw NetworkError.serverError("Ошибка сервера при удалении (код \(httpResponse.statusCode))")
+        }
+    }
+    
     func createUser(name: String) async throws -> UserDTO {
         let request = CreateUserRequest(userName: name)
         return try await postRequest(endpoint: "/users", body: request)
     }
     
-    // ДОБАВЛЕНО: Обновление имени пользователя
     func updateUser(id: UUID, name: String) async throws -> UserDTO {
         let request = UpdateUserRequest(userName: name)
         return try await putRequest(endpoint: "/users/\(id)", body: request)
@@ -99,7 +111,6 @@ class NetworkManager {
         do {
             let _: GamePlayerResponseDTO = try await postRequest(endpoint: "/game-players", body: request)
         } catch NetworkError.serverError(let msg) {
-            // Если сервер говорит, что мы уже в игре (Conflict), мы просто игнорируем ошибку!
             if msg.lowercased().contains("already joined") { return }
             throw NetworkError.serverError(msg)
         }
@@ -131,5 +142,10 @@ class NetworkManager {
         let serverResponse = try decoder.decode(ServerResponse<[MessageDTO]>.self, from: data)
         
         return (serverResponse.data ?? []).filter { $0.game.id == gameID }
+    }
+    
+    // ДОБАВЛЕНО: Функция удаления игры из БД
+    func deleteGame(gameID: UUID) async throws {
+        try await deleteRequest(endpoint: "/games/\(gameID.uuidString)")
     }
 }
