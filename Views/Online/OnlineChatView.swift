@@ -10,16 +10,18 @@ struct OnlineChatView: View {
             // 1. ПАНЕЛЬ СЛОВА
             VStack {
                 if viewModel.isMyTurnToExplain {
-                    Text("Объясни слово:")
+                    Text("Вы объясняете слово:")
                         .font(.headline)
                         .foregroundColor(.gray)
                     Text(viewModel.currentWordToExplain)
                         .font(.system(size: 40, weight: .bold))
                         .foregroundColor(.blue)
                 } else {
-                    Text("Кто-то объясняет слово...")
+                    Text("Сейчас объясняет:")
                         .font(.headline)
                         .foregroundColor(.gray)
+                    Text(viewModel.explainPlayerName)
+                        .font(.title2).bold()
                 }
             }
             .padding()
@@ -32,7 +34,8 @@ struct OnlineChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 10) {
-                        ForEach(viewModel.messages) { msg in
+                        // Используем отфильтрованные сообщения
+                        ForEach(viewModel.displayMessages) { msg in
                             HStack {
                                 Text(msg.payload)
                                     .padding(10)
@@ -46,11 +49,9 @@ struct OnlineChatView: View {
                     }
                     .padding(.top)
                 }
-                .onChange(of: viewModel.messages.count) { _ in
-                    if let lastMessage = viewModel.messages.last {
-                        withAnimation {
-                            proxy.scrollTo(lastMessage.id, anchor: .bottom)
-                        }
+                .onChange(of: viewModel.displayMessages.count) { _ in
+                    if let lastMessage = viewModel.displayMessages.last {
+                        withAnimation { proxy.scrollTo(lastMessage.id, anchor: .bottom) }
                     }
                 }
             }
@@ -60,13 +61,9 @@ struct OnlineChatView: View {
                 TextField(viewModel.isMyTurnToExplain ? "Напишите подсказку..." : "Ваш вариант...", text: $currentMessage)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .submitLabel(.send)
-                    .onSubmit {
-                        sendMessage()
-                    }
+                    .onSubmit { sendMessage() }
                 
-                Button(action: {
-                    sendMessage()
-                }) {
+                Button(action: { sendMessage() }) {
                     Image(systemName: "paperplane.fill")
                         .font(.title2)
                         .foregroundColor(.blue)
@@ -74,33 +71,27 @@ struct OnlineChatView: View {
             }
             .padding()
         }
-        .navigationTitle("Чат")
+        .navigationTitle("Игра")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
+        // Если кто-то угадал, переходим на экран результатов
         .onChange(of: viewModel.isTurnFinished) { isFinished in
-            if isFinished {
+            if isFinished && path.last != .onlineTurnResult {
                 path.append(.onlineTurnResult)
+            }
+        }
+        // Если игра кончилась (слова кончились)
+        .onChange(of: viewModel.isGameOver) { isOver in
+            if isOver && path.last != .onlineFinalResults {
+                path.append(.onlineFinalResults)
             }
         }
     }
     
     private func sendMessage() {
         if !currentMessage.trimmingCharacters(in: .whitespaces).isEmpty {
-            viewModel.sendMessage(currentMessage)
+            viewModel.sendChatMessage(currentMessage)
             currentMessage = ""
         }
     }
-}
-
-// ОБНОВЛЕННОЕ ПРЕВЬЮ
-#Preview {
-    let mock = OnlineGameViewModel()
-    mock.isMyTurnToExplain = true
-    mock.currentWordToExplain = "Ёлка"
-    
-    return NavigationStack {
-        OnlineChatView(viewModel: mock, path: .constant([]))
-    }
-    // Заставляем превью использовать русскую локаль
-    .environment(\.locale, Locale(identifier: "ru"))
 }

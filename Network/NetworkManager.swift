@@ -4,12 +4,14 @@ enum NetworkError: Error, LocalizedError {
     case invalidURL
     case serverError(String)
     case decodingError
+    case gameNotFound
     
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Неверный URL"
         case .serverError(let msg): return msg
         case .decodingError: return "Ошибка чтения данных с сервера"
+        case .gameNotFound: return "Игра с таким кодом не найдена"
         }
     }
 }
@@ -17,26 +19,16 @@ enum NetworkError: Error, LocalizedError {
 class NetworkManager {
     static let shared = NetworkManager()
     
+    // ВСТАВЬ СВОЙ IP-АДРЕС СЕРВЕРА
     private let baseURL = "http://62.233.43.45:8080"
     
     private init() {}
     
-    private var decoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }
+    private var decoder: JSONDecoder { return JSONDecoder() }
+    private var encoder: JSONEncoder { return JSONEncoder() }
     
-    private var encoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-    
-    // Общая функция для POST запросов, чтобы не дублировать код
     private func postRequest<T: Codable, U: Codable>(endpoint: String, body: T) async throws -> U {
         guard let url = URL(string: "\(baseURL)\(endpoint)") else { throw NetworkError.invalidURL }
-        
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -44,72 +36,100 @@ class NetworkManager {
         
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else { throw NetworkError.serverError("Нет ответа") }
-        
-        // Читаем ответ через ServerResponse твоего сокомандника
         let serverResponse = try decoder.decode(ServerResponse<U>.self, from: data)
         
         if httpResponse.statusCode == 200 || httpResponse.statusCode == 201 {
             if let responseData = serverResponse.data { return responseData }
             throw NetworkError.decodingError
         } else {
-            // Если сервер вернул ошибку (например, "Игрок уже создал игру")
-            throw NetworkError.serverError(serverResponse.message ?? "Неизвестная ошибка сервера")
+            throw NetworkError.serverError(serverResponse.message ?? "Ошибка сервера")
         }
     }
     
-    // MARK: - Эндпоинты
+    // ДОБАВЛЕНО: Функция для PUT-запросов (обновление)
+    private func putRequest<T: Codable, U: Codable>(endpoint: String, body: T) async throws -> U {
+        guard let url = URL(string: "\(baseURL)\(endpoint)") else { throw NetworkError.invalidURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(body)
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else { throw NetworkError.serverError("Нет ответа") }
+        let serverResponse = try decoder.decode(ServerResponse<U>.self, from: data)
+        
+        if httpResponse.statusCode == 200 || httpResponse.statusCode == 201 {
+            if let responseData = serverResponse.data { return responseData }
+            throw NetworkError.decodingError
+        } else {
+            throw NetworkError.serverError(serverResponse.message ?? "Ошибка сервера")
+        }
+    }
     
-    // 1. Создать пользователя
     func createUser(name: String) async throws -> UserDTO {
-        let request = CreateUserRequest(name: name)
+        let request = CreateUserRequest(userName: name)
         return try await postRequest(endpoint: "/users", body: request)
     }
     
-    // 2. Создать игру (Вернет GameDTO с joinCode)
-    func createGame(hostID: UUID) async throws -> GameDTO {
-        let request = CreateGameRequest(hostID: hostID)
+    // ДОБАВЛЕНО: Обновление имени пользователя
+    func updateUser(id: UUID, name: String) async throws -> UserDTO {
+        let request = UpdateUserRequest(userName: name)
+        return try await putRequest(endpoint: "/users/\(id)", body: request)
+    }
+    
+    func createGame(hostID: UUID, joinCode: String) async throws -> GameDTO {
+        let request = CreateGameRequest(joinCode: joinCode, hostID: hostID, status: "active")
         return try await postRequest(endpoint: "/games", body: request)
     }
     
-    // 3. Подключиться к игре
-    func joinGame(joinCode: String, playerID: UUID) async throws -> GameDTO {
-        let request = JoinGameRequest(joinCode: joinCode, playerID: playerID)
-        return try await postRequest(endpoint: "/games/join", body: request)
+    func findGame(by joinCode: String) async throws -> GameDTO {
+        guard let url = URL(string: "\(baseURL)/games") else { throw NetworkError.invalidURL }
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let serverResponse = try decoder.decode(ServerResponse<[GameDTO]>.self, from: data)
+        
+        guard let games = serverResponse.data,
+              let foundGame = games.first(where: { $0.joinCode.uppercased() == joinCode.uppercased() }) else {
+            throw NetworkError.gameNotFound
+        }
+        return foundGame
     }
     
-    // 4. Отправить сообщение
+    func joinGame(gameID: UUID, playerID: UUID) async throws {
+        let request = CreateGamePlayerRequest(gameID: gameID, playerID: playerID, teamName: "Default")
+        do {
+            let _: GamePlayerResponseDTO = try await postRequest(endpoint: "/game-players", body: request)
+        } catch NetworkError.serverError(let msg) {
+            // Если сервер говорит, что мы уже в игре (Conflict), мы просто игнорируем ошибку!
+            if msg.lowercased().contains("already joined") { return }
+            throw NetworkError.serverError(msg)
+        }
+    }
+    
+    func fetchLobbyPlayers(for gameID: UUID) async throws -> [UserDTO] {
+        guard let gpUrl = URL(string: "\(baseURL)/game-players") else { throw NetworkError.invalidURL }
+        let (gpData, _) = try await URLSession.shared.data(from: gpUrl)
+        let gpResponse = try decoder.decode(ServerResponse<[GamePlayerResponseDTO]>.self, from: gpData)
+        
+        let playerIDsInOurGame = (gpResponse.data ?? [])
+            .filter { $0.game.id == gameID }
+            .map { $0.player.id }
+        
+        guard let usersUrl = URL(string: "\(baseURL)/users") else { throw NetworkError.invalidURL }
+        let (usersData, _) = try await URLSession.shared.data(from: usersUrl)
+        let usersResponse = try decoder.decode(ServerResponse<[UserDTO]>.self, from: usersData)
+        
+        return (usersResponse.data ?? []).filter { playerIDsInOurGame.contains($0.id) }
+    }
+    
     func sendMessage(request: CreateMessageRequest) async throws -> MessageDTO {
         return try await postRequest(endpoint: "/messages", body: request)
     }
     
-    // 5. Получить сообщения для КОНКРЕТНОЙ игры
     func fetchMessages(for gameID: UUID) async throws -> [MessageDTO] {
-        // Заметь: мы передаем gameID в URL, чтобы не получать чужие сообщения!
-        guard let url = URL(string: "\(baseURL)/messages?gameID=\(gameID.uuidString)") else {
-            throw NetworkError.invalidURL
-        }
-        
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            throw NetworkError.serverError("Ошибка загрузки чата")
-        }
-        
+        guard let url = URL(string: "\(baseURL)/messages") else { throw NetworkError.invalidURL }
+        let (data, _) = try await URLSession.shared.data(from: url)
         let serverResponse = try decoder.decode(ServerResponse<[MessageDTO]>.self, from: data)
-        return serverResponse.data ?? []
-    }
-    
-    // Получить список игроков в конкретной игре
-    func fetchPlayers(for gameID: UUID) async throws -> [UserDTO] {
-        guard let url = URL(string: "\(baseURL)/games/\(gameID.uuidString)/players") else {
-            throw NetworkError.invalidURL
-        }
         
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            throw NetworkError.serverError("Ошибка загрузки списка игроков")
-        }
-        
-        let serverResponse = try decoder.decode(ServerResponse<[UserDTO]>.self, from: data)
-        return serverResponse.data ?? []
+        return (serverResponse.data ?? []).filter { $0.game.id == gameID }
     }
 }

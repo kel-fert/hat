@@ -1,6 +1,5 @@
 import Foundation
 
-// Базовый ответ сервера от твоего сокомандника
 struct ServerResponse<T: Codable>: Codable {
     let success: Bool?
     let error: Bool?
@@ -8,43 +7,61 @@ struct ServerResponse<T: Codable>: Codable {
     let data: T?
 }
 
-// MARK: - Модели данных (DTO)
+struct ParentRef: Codable {
+    let id: UUID
+}
+
 struct UserDTO: Codable, Identifiable {
     let id: UUID
-    let name: String
+    let userName: String
 }
 
 struct GameDTO: Codable, Identifiable {
     let id: UUID
     let joinCode: String
     let status: String
+    let host: ParentRef // ДОБАВЛЕНО: Теперь мы получаем ID создателя игры от сервера
+}
+
+struct GamePlayerResponseDTO: Codable, Identifiable {
+    let id: UUID
+    let teamName: String
+    let game: ParentRef
+    let player: ParentRef
 }
 
 struct MessageDTO: Codable, Identifiable {
     let id: UUID
     let messageType: String
     let payload: String
-    let createdAt: Date?
+    let createdAt: String?
+    let game: ParentRef
+    let player: ParentRef
 }
 
-// MARK: - Запросы (То, что мы отправляем на сервер)
 struct CreateUserRequest: Codable {
-    let name: String
+    let userName: String
+}
+
+struct UpdateUserRequest: Codable {
+    let userName: String
 }
 
 struct CreateGameRequest: Codable {
+    let joinCode: String
     let hostID: UUID
+    let status: String
 }
 
-struct JoinGameRequest: Codable {
-    let joinCode: String
+struct CreateGamePlayerRequest: Codable {
+    let gameID: UUID
     let playerID: UUID
+    let teamName: String
 }
 
 struct CreateMessageRequest: Codable {
     let messageType: String
     let payload: String
-    let createdAt: Date?
     let gameID: UUID
     let playerID: UUID
 }

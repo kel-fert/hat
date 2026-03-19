@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OnlineLobbyView: View {
     @ObservedObject var viewModel: OnlineGameViewModel
+    @ObservedObject var localViewModel: GameViewModel
     @Binding var path: [Route]
     
     var body: some View {
@@ -12,9 +13,21 @@ struct OnlineLobbyView: View {
             VStack {
                 Text("Код для приглашения:")
                     .foregroundColor(.gray)
-                Text(viewModel.joinCode)
-                    .font(.system(size: 50, weight: .black))
-                    .foregroundColor(.blue)
+                
+                // ДОБАВЛЕНО: Кнопка копирования кода
+                HStack {
+                    Text(viewModel.joinCode)
+                        .font(.system(size: 50, weight: .black))
+                        .foregroundColor(.blue)
+                    
+                    Button(action: {
+                        UIPasteboard.general.string = viewModel.joinCode
+                    }) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.title)
+                            .foregroundColor(.gray)
+                    }
+                }
             }
             .padding()
             
@@ -24,19 +37,31 @@ struct OnlineLobbyView: View {
             List(viewModel.playersInLobby) { player in
                 HStack {
                     Image(systemName: "person.fill").foregroundColor(.green)
-                    Text(player.name)
+                    Text(player.userName)
                         .font(.title3)
                 }
             }
             
-            // Пока что любой может нажать старт, потом ограничим только для Хоста
-            Button(action: {
-                viewModel.startPollingChat() // Переключаем таймер на чат
-                path.append(.onlineChat)
-            }) {
-                FramedTextView(text: "НАЧАТЬ ИГРУ")
+            Spacer()
+            
+            if viewModel.isHost {
+                Button(action: {
+                    localViewModel.prepareGame()
+                    let wordsAsStrings = localViewModel.wordsInHat.map { $0.text }
+                    viewModel.startOnlineGame(with: wordsAsStrings)
+                    path.append(.onlineChat)
+                }) {
+                    FramedTextView(text: "НАЧАТЬ ИГРУ", fontSize: 24)
+                }
+                .disabled(viewModel.playersInLobby.count < 2)
+                // ДОБАВЛЕНО: Делаем кнопку полупрозрачной, если игроков мало
+                .opacity(viewModel.playersInLobby.count < 2 ? 0.5 : 1.0)
+                .padding()
+            } else {
+                Text("Ожидаем, пока хост начнет игру...")
+                    .foregroundColor(.gray)
+                    .padding()
             }
-            .padding()
         }
         .navigationBarBackButtonHidden(true)
         .toolbar {
@@ -45,6 +70,11 @@ struct OnlineLobbyView: View {
                     viewModel.leaveGame()
                     path.removeLast()
                 }
+            }
+        }
+        .onChange(of: viewModel.isGameStarted) { started in
+            if started && path.last != .onlineChat {
+                path.append(.onlineChat)
             }
         }
     }

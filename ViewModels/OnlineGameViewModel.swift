@@ -3,59 +3,68 @@ import Combine
 
 @MainActor
 class OnlineGameViewModel: ObservableObject {
-    // Данные игрока
+    @AppStorage("savedPlayerID") private var savedPlayerID: String = ""
+    
     @Published var myName: String = ""
     @Published var myPlayerID: UUID?
-    
-    // Данные игры
     @Published var joinCode: String = ""
     @Published var currentGameID: UUID?
     @Published var isHost: Bool = false
-    
-    // Списки
     @Published var playersInLobby: [UserDTO] = []
     @Published var messages: [MessageDTO] = []
-    
-    // Состояние UI
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
     
-    // Игровой процесс (пока оставим заготовки из мок-режима)
+    @Published var isGameStarted: Bool = false
     @Published var isMyTurnToExplain: Bool = false
-    @Published var currentWordToExplain: String = "Тестовое слово"
+    @Published var currentWordToExplain: String = ""
+    @Published var explainPlayerName: String = ""
     @Published var isTurnFinished: Bool = false
     
     private var pollingTimer: Timer?
+    private var processedMessageIDs: Set<UUID> = []
+    private var wordsList: [String] = []
+    private var currentTurnIndex: Int = 0
     
-    // Данные для экранов результатов
-    @Published var lastGuessedWord: String = "Тестовое слово"
-    @Published var lastWinnerName: String = "Имя игрока"
+    @Published var lastGuessedWord: String = ""
+    @Published var lastWinnerName: String = ""
     @Published var isGameOver: Bool = false
+    @Published var finalScores: [(name: String, score: Int)] = []
+
+    private func getOrCreateUser() async throws -> UUID {
+        if let savedUUID = UUID(uuidString: savedPlayerID) {
+            do {
+                let _ = try await NetworkManager.shared.updateUser(id: savedUUID, name: myName)
+                self.myPlayerID = savedUUID
+                return savedUUID
+            } catch {
+                return try await createNewUser()
+            }
+        } else {
+            return try await createNewUser()
+        }
+    }
     
-    // Временный массив для хранения очков, пока мы не получим их с сервера
-    @Published var finalScores: [(name: String, score: Int)] = [
-        (name: "Игрок 1", score: 5),
-        (name: "Игрок 2", score: 3)
-    ]
-    
-    // MARK: - Сетевые запросы
-    
+    private func createNewUser() async throws -> UUID {
+        let user = try await NetworkManager.shared.createUser(name: myName)
+        self.savedPlayerID = user.id.uuidString
+        self.myPlayerID = user.id
+        return user.id
+    }
+
     func createGameAndHost() async -> Bool {
-        isLoading = true
-        errorMessage = nil
+        isLoading = true; errorMessage = nil
         do {
-            // 1. Создаем юзера
-            let user = try await NetworkManager.shared.createUser(name: myName)
-            self.myPlayerID = user.id
+            let pID = try await getOrCreateUser()
+            let newCode = String((0..<4).map { _ in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".randomElement()! })
+            let game = try await NetworkManager.shared.createGame(hostID: pID, joinCode: newCode)
+            try await NetworkManager.shared.joinGame(gameID: game.id, playerID: pID)
             
-            // 2. Создаем игру
-            let game = try await NetworkManager.shared.createGame(hostID: user.id)
             self.currentGameID = game.id
             self.joinCode = game.joinCode
             self.isHost = true
-            
             isLoading = false
-            startPollingLobby() // Начинаем опрашивать лобби
+            startPolling()
             return true
         } catch {
             self.errorMessage = error.localizedDescription
@@ -65,20 +74,19 @@ class OnlineGameViewModel: ObservableObject {
     }
     
     func joinGameByCode() async -> Bool {
-        isLoading = true
-        errorMessage = nil
+        isLoading = true; errorMessage = nil
         do {
-            // 1. Создаем юзера
-            let user = try await NetworkManager.shared.createUser(name: myName)
-            self.myPlayerID = user.id
+            let pID = try await getOrCreateUser()
+            let foundGame = try await NetworkManager.shared.findGame(by: joinCode)
+            try await NetworkManager.shared.joinGame(gameID: foundGame.id, playerID: pID)
             
-            // 2. Подключаемся к игре
-            let game = try await NetworkManager.shared.joinGame(joinCode: joinCode, playerID: user.id)
-            self.currentGameID = game.id
-            self.isHost = false
+            self.currentGameID = foundGame.id
+            
+            // ИСПРАВЛЕНИЕ ЗДЕСЬ: База данных знает, кто хост. Если ID совпадает с твоим — ты хост!
+            self.isHost = (foundGame.host.id == pID)
             
             isLoading = false
-            startPollingLobby() // Начинаем опрашивать лобби
+            startPolling()
             return true
         } catch {
             self.errorMessage = error.localizedDescription
@@ -87,29 +95,21 @@ class OnlineGameViewModel: ObservableObject {
         }
     }
     
-    // MARK: - Лобби и Чат
-    
-    func startPollingLobby() {
+    func startPolling() {
         pollingTimer?.invalidate()
-        pollingTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.fetchLobbyPlayers() }
-        }
-    }
-    
-    func startPollingChat() {
-        pollingTimer?.invalidate() // Отключаем опрос лобби, включаем опрос чата
         pollingTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.fetchMessages() }
+            Task { @MainActor in
+                self?.fetchLobbyPlayers()
+                self?.fetchMessages()
+            }
         }
     }
     
     private func fetchLobbyPlayers() {
         guard let gameID = currentGameID else { return }
         Task {
-            do {
-                self.playersInLobby = try await NetworkManager.shared.fetchPlayers(for: gameID)
-            } catch {
-                print("Ошибка лобби: \(error)")
+            if let players = try? await NetworkManager.shared.fetchLobbyPlayers(for: gameID) {
+                self.playersInLobby = players
             }
         }
     }
@@ -117,58 +117,87 @@ class OnlineGameViewModel: ObservableObject {
     private func fetchMessages() {
         guard let gameID = currentGameID else { return }
         Task {
-            do {
-                self.messages = try await NetworkManager.shared.fetchMessages(for: gameID)
-            } catch {
-                print("Ошибка чата: \(error)")
+            if let fetchedMessages = try? await NetworkManager.shared.fetchMessages(for: gameID) {
+                self.messages = fetchedMessages
+                self.processSystemMessages(fetchedMessages)
             }
         }
     }
     
-    func sendMessage(_ text: String) {
-        guard let gameID = currentGameID, let playerID = myPlayerID else { return }
-        let request = CreateMessageRequest(messageType: "chat", payload: text, createdAt: Date(), gameID: gameID, playerID: playerID)
-        
-        // 1. Сначала проверяем, не угадал ли игрок слово ПРЯМО СЕЙЧАС
-        if checkGuess(messageText: text) {
-            // Если угадал, мы можем локально завершить ход, не дожидаясь ответа сервера
-            self.isTurnFinished = true
-            // Здесь позже добавим логику начисления очков
-            print("Слово угадано! Это был \(text)")
+    func startOnlineGame(with words: [String]) {
+        guard isHost else { return }
+        self.wordsList = words.shuffled()
+        currentTurnIndex = 0
+        startNextTurn()
+    }
+    
+    func startNextTurn() {
+        guard isHost, !playersInLobby.isEmpty else { return }
+        if wordsList.isEmpty {
+            sendSystemMessage(type: "sys_game_over", payload: "")
+            return
         }
-        
-        Task {
-            do {
-                let savedMsg = try await NetworkManager.shared.sendMessage(request: request)
-                self.messages.append(savedMsg)
-            } catch {
-                print("Ошибка отправки: \(error)")
+        let explainingPlayer = playersInLobby[currentTurnIndex % playersInLobby.count]
+        let word = wordsList.removeLast()
+        currentTurnIndex += 1
+        sendSystemMessage(type: "sys_start_turn", payload: "\(explainingPlayer.id)|\(word)")
+    }
+    
+    func sendChatMessage(_ text: String) {
+        sendSystemMessage(type: "chat", payload: text)
+    }
+    
+    private func sendSystemMessage(type: String, payload: String) {
+        guard let gameID = currentGameID, let playerID = myPlayerID else { return }
+        let request = CreateMessageRequest(messageType: type, payload: payload, gameID: gameID, playerID: playerID)
+        Task { try? await NetworkManager.shared.sendMessage(request: request) }
+    }
+    
+    private func processSystemMessages(_ newMessages: [MessageDTO]) {
+        for msg in newMessages {
+            if processedMessageIDs.contains(msg.id) { continue }
+            processedMessageIDs.insert(msg.id)
+            
+            switch msg.messageType {
+            case "sys_start_turn":
+                let parts = msg.payload.components(separatedBy: "|")
+                if parts.count == 2, let pID = UUID(uuidString: parts[0]) {
+                    self.currentWordToExplain = parts[1]
+                    self.isMyTurnToExplain = (pID == self.myPlayerID)
+                    self.explainPlayerName = playersInLobby.first(where: { $0.id == pID })?.userName ?? "Кто-то"
+                    self.isTurnFinished = false
+                    self.isGameStarted = true
+                }
+            case "sys_end_turn":
+                if let winnerID = UUID(uuidString: msg.payload) {
+                    self.lastWinnerName = playersInLobby.first(where: { $0.id == winnerID })?.userName ?? "Кто-то"
+                    self.lastGuessedWord = self.currentWordToExplain
+                    self.isTurnFinished = true
+                }
+            case "sys_game_over":
+                self.isGameOver = true
+            case "chat":
+                if isMyTurnToExplain && msg.player.id != self.myPlayerID {
+                    if normalize(msg.payload) == normalize(currentWordToExplain) {
+                        sendSystemMessage(type: "sys_end_turn", payload: msg.player.id.uuidString)
+                    }
+                }
+            default: break
             }
         }
+    }
+    
+    var displayMessages: [MessageDTO] {
+        messages.filter { $0.messageType == "chat" }.sorted(by: { ($0.createdAt ?? "") < ($1.createdAt ?? "") })
+    }
+    
+    private func normalize(_ text: String) -> String {
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "ё", with: "е")
     }
     
     func leaveGame() {
         pollingTimer?.invalidate()
         currentGameID = nil
-        playersInLobby.removeAll()
-        messages.removeAll()
-    }
-    
-    // MARK: - Проверка слов
-        
-    // Функция проверки: совпадает ли текст в чате с загаданным словом
-    func checkGuess(messageText: String) -> Bool {
-        let normalizedInput = normalizeRussian(messageText)
-        let normalizedTarget = normalizeRussian(currentWordToExplain)
-        
-        return normalizedInput == normalizedTarget
-    }
-    
-    // Функция "очистки" русского текста
-    private func normalizeRussian(_ text: String) -> String {
-        return text
-            .trimmingCharacters(in: .whitespacesAndNewlines) // Убираем случайные пробелы в начале и конце
-            .lowercased()                                   // Приводим всё к строчным буквам (Арбуз -> арбуз)
-            .replacingOccurrences(of: "ё", with: "е")       // Меняем все "ё" на "е"
+        isGameStarted = false
     }
 }

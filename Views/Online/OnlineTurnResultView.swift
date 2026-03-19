@@ -21,23 +21,25 @@ struct OnlineTurnResultView: View {
             
             Spacer().frame(height: 50)
             
-            Button(action: {
-                if viewModel.isGameOver { // <-- Теперь проверяем флаг конца игры
-                    path.append(.onlineFinalResults)
-                } else {
-                    // Пока просто возвращаемся в чат
-                    path.removeLast()
+            // Управление переходом только у Хоста
+            if viewModel.isHost {
+                Button(action: {
+                    viewModel.startNextTurn()
+                }) {
+                    FramedTextView(text: "СЛЕДУЮЩИЙ ХОД", fontSize: 24)
                 }
-            }) {
-                FramedTextView(text: viewModel.isGameOver ? "ИТОГИ ИГРЫ" : "СЛЕДУЮЩИЙ ХОД")
+            } else {
+                Text("Хост выбирает следующее слово...")
+                    .foregroundColor(.gray)
             }
         }
         .padding()
         .navigationBarBackButtonHidden(true)
+        // Как только Хост запускает новый ход, гостей перекидывает обратно в чат
+        .onChange(of: viewModel.isTurnFinished) { isFinished in
+            if !isFinished {
+                path.removeLast()
+            }
+        }
     }
-}
-
-// Упрощенное превью, которое больше не вызывает ошибок сборки
-#Preview {
-    OnlineTurnResultView(viewModel: OnlineGameViewModel(), path: .constant([]))
 }
